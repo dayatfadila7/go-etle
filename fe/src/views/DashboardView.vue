@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { api } from "../api";
+import { checkAuth } from "../router";
 
 const stats = ref<any>({
   total_violations: 0,
@@ -11,7 +12,7 @@ const stats = ref<any>({
   total_clients: 0,
   total_cameras: 0,
   master_count: 0,
-  retention_days: 3,
+  retention_days: 2,
 });
 
 const syncLogs = ref<any[]>([]);
@@ -19,6 +20,7 @@ const recentViolations = ref<any[]>([]);
 const isSyncing = ref(false);
 const isCleaning = ref(false);
 const showCleanupConfirm = ref(false);
+const isAdmin = ref(false);
 const alertMessage = ref("");
 const alertType = ref<"success" | "error" | "info">("info");
 
@@ -65,7 +67,7 @@ async function handleCleanup() {
   showCleanupConfirm.value = false;
   isCleaning.value = true;
   try {
-    const res = await api.cleanup(2);
+    const res = await api.cleanup(stats.value.retention_days || 2);
     notify(res.message || `${res.deleted} data pelanggaran berhasil dibersihkan`, "success");
     await loadDashboardData();
   } catch (e: any) {
@@ -75,7 +77,11 @@ async function handleCleanup() {
   }
 }
 
-onMounted(loadDashboardData);
+onMounted(async () => {
+  const session = await checkAuth();
+  isAdmin.value = session?.role === "admin";
+  loadDashboardData();
+});
 </script>
 
 <template>
@@ -113,7 +119,7 @@ onMounted(loadDashboardData);
             <i class="fa-solid fa-database"></i>
             <span>Retensi Data: {{ stats.retention_days }} Hari</span>
           </span>
-          <span class="text-xs text-slate-400">Data violations disimpan maksimal 3 hari</span>
+          <span class="text-xs text-slate-400">Data violations disimpan maksimal {{ stats.retention_days }} hari</span>
         </div>
         <p class="text-xs text-slate-400">
           Gunakan perintah CLI <code class="bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800 text-slate-300 font-mono">go run . cleanup --days 2</code> atau tombol pembersihan manual di samping.
@@ -121,8 +127,9 @@ onMounted(loadDashboardData);
       </div>
 
       <div class="flex items-center gap-2.5 shrink-0">
-        <!-- 1-Click Sync Polantas -->
+        <!-- 1-Click Sync Polantas (admin hanya) -->
         <button
+          v-if="isAdmin"
           @click="handleSyncAll"
           :disabled="isSyncing"
           class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium py-2 px-3.5 rounded transition flex items-center gap-2 cursor-pointer shadow-sm"
@@ -131,14 +138,15 @@ onMounted(loadDashboardData);
           <span>{{ isSyncing ? "Menyinkronkan..." : "Sinkronisasi Polantas" }}</span>
         </button>
 
-        <!-- Cleanup Button -->
+        <!-- Cleanup Button (admin hanya) -->
         <button
+          v-if="isAdmin"
           @click="showCleanupConfirm = true"
           :disabled="isCleaning"
           class="bg-slate-800 hover:bg-rose-950/50 hover:text-rose-300 hover:border-rose-700/50 text-slate-300 border border-slate-700 text-xs font-medium py-2 px-3 rounded transition flex items-center gap-2 cursor-pointer"
         >
           <i :class="['fa-solid', isCleaning ? 'fa-spinner fa-spin' : 'fa-trash-can']"></i>
-          <span>{{ isCleaning ? "Membersihkan..." : "Hapus Data > 2 Hari" }}</span>
+          <span>{{ isCleaning ? "Membersihkan..." : `Hapus Data > ${stats.retention_days} Hari` }}</span>
         </button>
 
         <!-- Refresh Button -->
@@ -348,7 +356,7 @@ onMounted(loadDashboardData);
 
           <p class="text-xs text-slate-300 mb-3 leading-relaxed">
             Apakah Anda yakin ingin menghapus semua data pelanggaran yang berumur lebih dari
-            <strong class="text-white">2 hari</strong>?
+            <strong class="text-white">{{ stats.retention_days }} hari</strong>?
           </p>
           <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-500 text-[11px] mb-5">
             <i class="fa-solid fa-circle-info mr-1"></i>

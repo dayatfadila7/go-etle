@@ -22,7 +22,7 @@ func (r *Repository) CreateClient(c *Client) error {
 func (r *Repository) GetClient(id int64) (*Client, error) {
 	c := &Client{}
 	err := r.db.QueryRow(
-		`SELECT id, name, client_id, client_secret, usertoken, passtoken, auth_token, refresh_token, base_url, is_active
+		`SELECT id, name, COALESCE(client_id,''), COALESCE(client_secret,''), COALESCE(usertoken,''), COALESCE(passtoken,''), COALESCE(auth_token,''), COALESCE(refresh_token,''), COALESCE(base_url,''), is_active
 		 FROM clients WHERE id=$1 AND deleted_at IS NULL`, id,
 	).Scan(&c.ID, &c.Name, &c.ClientID, &c.ClientSecret, &c.Usertoken, &c.Passtoken, &c.AuthToken, &c.RefreshToken, &c.BaseURL, &c.IsActive)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -35,7 +35,7 @@ func (r *Repository) GetClient(id int64) (*Client, error) {
 }
 
 func (r *Repository) ListClients() ([]Client, error) {
-	rows, err := r.db.Query(`SELECT id, name, client_id, client_secret, usertoken, passtoken, auth_token, refresh_token, base_url, is_active FROM clients WHERE deleted_at IS NULL ORDER BY id`)
+	rows, err := r.db.Query(`SELECT id, name, COALESCE(client_id,''), COALESCE(client_secret,''), COALESCE(usertoken,''), COALESCE(passtoken,''), COALESCE(auth_token,''), COALESCE(refresh_token,''), COALESCE(base_url,''), is_active FROM clients WHERE deleted_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,17 +70,32 @@ func (r *Repository) SetTokens(id int64, access, refresh string) error {
 	return err
 }
 
-// UpsertMasterViolations mengembalikan jumlah data yang BENAR-BENAR berubah
-// (insert baru atau nama/raw berubah), bukan selalu seluruh row dari master API.
-func (r *Repository) UpsertMasterViolations(items []MasterViolation) (int, error) {
-	n := 0
+// SetClientActive hanya mengubah status aktif/nonaktif client (toggle) —
+// dipakai oleh role operator yang tidak boleh mengubah field lain.
+func (r *Repository) SetClientActive(id int64, active bool) error {
+	_, err := r.db.Exec(`UPDATE clients SET is_active=$1, updated_at=NOW() WHERE id=$2 AND deleted_at IS NULL`, active, id)
+	return err
+}
+
+// UpsertMasterViolations menyinkronkan daftar master pelanggaran dari API ETLE
+// ke tabel master_violations. Mengembalikan (total, changed, err):
+//   - total   = jumlah kode master yang berhasil di-verifikasi/upsert dari API
+//   - changed = jumlah yang BENAR-BENAR berubah (insert baru atau nama/raw berubah)
+//
+// Catatan: total TIDAK sama dengan changed. Karena hanya baris yang nilainya
+// berubah yang di-update, sinkronisasi ulang dengan data identik menghasilkan
+// changed=0 padahal seluruh total kode sudah konsisten dengan server upstream.
+// Pemanggil memakai `total` sebagai records_synced agar dashboard tidak tampak
+// "0 tersinkron" padahal master berisi puluhan kode.
+func (r *Repository) UpsertMasterViolations(items []MasterViolation) (total, changed int, err error) {
+	total = len(items)
 	for _, it := range items {
 		var raw interface{}
 		if len(it.Raw) > 0 {
 			raw = it.Raw
 		}
 		var inserted bool
-		err := r.db.QueryRow(
+		e := r.db.QueryRow(
 			`INSERT INTO master_violations(code, name, raw_data, synced_at)
 			 VALUES($1,$2,$3,NOW())
 			 ON CONFLICT(code) DO UPDATE
@@ -92,16 +107,16 @@ func (r *Repository) UpsertMasterViolations(items []MasterViolation) (int, error
 			 RETURNING (xmax = 0)`,
 			it.Code, it.Name, raw,
 		).Scan(&inserted)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(e, sql.ErrNoRows) {
 			// nilai sama dengan DB -> tidak ada perubahan, jangan dihitung
 			continue
 		}
-		if err != nil {
-			return n, err
+		if e != nil {
+			return 0, 0, e
 		}
-		n++
+		changed++
 	}
-	return n, nil
+	return total, changed, nil
 }
 
 func (r *Repository) ListMaster() ([]MasterViolation, error) {
@@ -132,7 +147,7 @@ func (r *Repository) CreateCamera(c *Camera) error {
 func (r *Repository) GetCamera(id int64) (*Camera, error) {
 	var c Camera
 	err := r.db.QueryRow(`
-		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, c.location_name, c.address, c.latitude, c.longitude, c.status 
+		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, COALESCE(c.location_name,''), COALESCE(c.address,''), COALESCE(c.latitude,0), COALESCE(c.longitude,0), c.status 
 		FROM cameras c
 		LEFT JOIN clients cl ON c.client_id = cl.id
 		WHERE c.id=$1 AND c.deleted_at IS NULL`, id).
@@ -148,7 +163,7 @@ func (r *Repository) GetCamera(id int64) (*Camera, error) {
 
 func (r *Repository) ListCameras(clientID int64) ([]Camera, error) {
 	rows, err := r.db.Query(`
-		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, c.location_name, c.address, c.latitude, c.longitude, c.status 
+		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, COALESCE(c.location_name,''), COALESCE(c.address,''), COALESCE(c.latitude,0), COALESCE(c.longitude,0), c.status 
 		FROM cameras c
 		LEFT JOIN clients cl ON c.client_id = cl.id
 		WHERE c.deleted_at IS NULL AND ($1=0 OR c.client_id=$1) 
@@ -192,7 +207,7 @@ func (r *Repository) FindCameraByCode(code string) (*Camera, error) {
 	}
 	var c Camera
 	err := r.db.QueryRow(`
-		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, c.location_name, c.address, c.latitude, c.longitude, c.status 
+		SELECT c.id, c.client_id, COALESCE(cl.name, ''), COALESCE(c.camera_code, ''), c.device_name, COALESCE(c.location_name,''), COALESCE(c.address,''), COALESCE(c.latitude,0), COALESCE(c.longitude,0), c.status 
 		FROM cameras c
 		LEFT JOIN clients cl ON c.client_id = cl.id
 		WHERE c.camera_code=$1 AND c.deleted_at IS NULL LIMIT 1`, code).
@@ -482,6 +497,33 @@ func (r *Repository) ListUsers() ([]User, error) {
 	return out, nil
 }
 
+func (r *Repository) GetUser(id int64) (*User, error) {
+	u := &User{}
+	err := r.db.QueryRow(
+		`SELECT id, username, email, COALESCE(password_hash,''), name, role, is_active
+		 FROM users WHERE id=$1`, id,
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Name, &u.Role, &u.IsActive)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return u, err
+}
+
+func (r *Repository) UpdateUserPassword(id int64, hash string) error {
+	_, err := r.db.Exec(`UPDATE users SET password_hash=$1 WHERE id=$2`, hash, id)
+	return err
+}
+
+func (r *Repository) SetUserActive(id int64, active bool) error {
+	_, err := r.db.Exec(`UPDATE users SET is_active=$1 WHERE id=$2`, active, id)
+	return err
+}
+
+func (r *Repository) DeleteUser(id int64) error {
+	_, err := r.db.Exec(`DELETE FROM users WHERE id=$1`, id)
+	return err
+}
+
 func (r *Repository) CreateSyncLog(sl *SyncLog) error {
 	return r.db.QueryRow(
 		`INSERT INTO sync_logs(client_id, action, status, records_synced, message)
@@ -527,7 +569,7 @@ func (r *Repository) PurgeOldViolations(days int) (int64, error) {
 }
 
 func (r *Repository) GetDashboardStats() (*DashboardStats, error) {
-	s := &DashboardStats{RetentionDays: 3}
+	s := &DashboardStats{RetentionDays: 2}
 	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations`).Scan(&s.TotalViolations)
 	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='pending'`).Scan(&s.Pending)
 	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='processing'`).Scan(&s.Processing)

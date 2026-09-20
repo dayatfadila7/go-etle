@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
 import { api } from "../api";
+import { checkAuth } from "../router";
 
 const clients = ref<any[]>([]);
 const isLoading = ref(false);
 const syncLoadingId = ref<number | null>(null);
 const notice = ref("");
 const noticeType = ref<"success" | "error">("success");
+const userRole = ref<"admin" | "operator">("operator");
+const isAdmin = ref(false);
 
 const showAddForm = ref(false);
 const newClient = ref({
@@ -94,7 +97,7 @@ async function confirmToggleClient() {
   isTogglingStatus.value = true;
   const cli = togglingClient.value;
   try {
-    await api.updateClient(cli.id, { ...cli, is_active: targetStatus.value });
+    await api.toggleClientStatus(cli.id, targetStatus.value);
     setNotice(
       `Klien "${cli.name}" berhasil ${targetStatus.value ? "diaktifkan" : "dinonaktifkan"}`,
       "success"
@@ -136,7 +139,12 @@ async function handleSyncClient(id: number, name: string) {
   }
 }
 
-onMounted(loadClients);
+onMounted(async () => {
+  const session = await checkAuth();
+  userRole.value = session?.role === "admin" ? "admin" : "operator";
+  isAdmin.value = userRole.value === "admin";
+  loadClients();
+});
 </script>
 
 <template>
@@ -150,6 +158,7 @@ onMounted(loadClients);
 
       <div class="flex items-center gap-2.5">
         <button
+          v-if="isAdmin"
           @click="showAddForm = !showAddForm"
           :class="[
             showAddForm
@@ -343,7 +352,7 @@ onMounted(loadClients);
                 </span>
               </td>
               <td class="py-3 px-4 text-right">
-                <div class="flex items-center justify-end gap-1.5">
+                <div v-if="isAdmin" class="flex items-center justify-end gap-1.5">
                   <!-- Sync Polantas -->
                   <button
                     @click="handleSyncClient(c.id, c.name)"
@@ -374,6 +383,7 @@ onMounted(loadClients);
                     <i class="fa-solid fa-trash-can text-[11px]"></i>
                   </button>
                 </div>
+                <span v-else class="text-[10px] text-slate-500 italic">Hanya lihat</span>
               </td>
             </tr>
           </tbody>

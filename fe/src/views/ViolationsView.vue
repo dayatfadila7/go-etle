@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "../api";
+import { checkAuth } from "../router";
 
 const router = useRouter();
 
@@ -15,6 +16,7 @@ const searchPlate = ref("");
 const isLoading = ref(false);
 const isSending = ref(false);
 const sendingId = ref<number | null>(null);
+const isAdmin = ref(false);
 const notice = ref("");
 const noticeType = ref<"success" | "error">("error");
 
@@ -116,7 +118,11 @@ function nextPage() {
   }
 }
 
-onMounted(loadViolations);
+onMounted(async () => {
+  const session = await checkAuth();
+  isAdmin.value = session?.role === "admin";
+  loadViolations();
+});
 </script>
 
 <template>
@@ -130,6 +136,7 @@ onMounted(loadViolations);
 
       <div class="flex items-center gap-2.5 self-start sm:self-auto">
         <button
+          v-if="isAdmin"
           @click="handleSendPending"
           :disabled="isSending"
           class="bg-blue-600 hover:bg-blue-500 text-white text-xs py-2 px-3.5 rounded-lg transition flex items-center gap-2 cursor-pointer shadow-sm font-semibold disabled:opacity-50"
@@ -264,7 +271,7 @@ onMounted(loadViolations);
                   <span class="capitalize">{{ v.status }}</span>
                 </span>
                 <button
-                  v-if="v.status === 'failed'"
+                  v-if="v.status === 'failed' && isAdmin"
                   @click.stop="handleSendOne(v)"
                   :disabled="sendingId === v.id"
                   class="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border border-blue-800/40 text-blue-400 bg-blue-950/40 hover:bg-blue-900/40 transition cursor-pointer disabled:opacity-50"

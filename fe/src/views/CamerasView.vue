@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from "vue";
 import { api } from "../api";
+import { checkAuth } from "../router";
 
 const cameras = ref<any[]>([]);
 const clients = ref<any[]>([]);
 const filterClientId = ref<string | number>("");
 const isLoading = ref(false);
 const showAddForm = ref(false);
+const isAdmin = ref(false);
 const notice = ref("");
 const noticeType = ref<"success" | "error">("success");
 
@@ -119,7 +121,9 @@ async function confirmDeleteCamera() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  const session = await checkAuth();
+  isAdmin.value = session?.role === "admin";
   loadCameras();
   loadClients();
 });
@@ -147,6 +151,7 @@ onMounted(() => {
         </select>
 
         <button
+          v-if="isAdmin"
           @click="showAddForm = !showAddForm"
           :class="[
             showAddForm
@@ -338,7 +343,7 @@ onMounted(() => {
                 </span>
               </td>
               <td class="py-3 px-4 text-right">
-                <div class="flex items-center justify-end gap-1.5">
+                <div v-if="isAdmin" class="flex items-center justify-end gap-1.5">
                   <!-- Edit Button -->
                   <button
                     @click="openEdit(c)"
@@ -358,6 +363,7 @@ onMounted(() => {
                     <i class="fa-solid fa-trash-can text-[11px]"></i>
                   </button>
                 </div>
+                <span v-else class="text-[10px] text-slate-500 italic">Hanya lihat</span>
               </td>
             </tr>
           </tbody>

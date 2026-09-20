@@ -82,6 +82,70 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at    TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- RBAC ala Laravel Spatie: roles, permissions, role_has_permissions
+CREATE TABLE IF NOT EXISTS roles (
+    id         SERIAL PRIMARY KEY,
+    name       VARCHAR(100) UNIQUE NOT NULL,
+    guard_name VARCHAR(30) DEFAULT 'web',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+    id         SERIAL PRIMARY KEY,
+    name       VARCHAR(120) UNIQUE NOT NULL,
+    guard_name VARCHAR(30) DEFAULT 'web',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS role_has_permissions (
+    role_id       INT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+    permission_id INT NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+    PRIMARY KEY (role_id, permission_id)
+);
+
+INSERT INTO roles(name, guard_name) VALUES ('admin', 'web'), ('operator', 'web')
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO permissions(name, guard_name) VALUES
+    ('view dashboard', 'web'),
+    ('view clients',    'web'),
+    ('view cameras',    'web'),
+    ('view violations', 'web'),
+    ('view master',     'web'),
+    ('view sync logs',  'web'),
+    ('view monitoring', 'web'),
+    ('manage client status', 'web'),
+    ('create client',   'web'),
+    ('update client',   'web'),
+    ('delete client',   'web'),
+    ('create camera',   'web'),
+    ('update camera',   'web'),
+    ('delete camera',   'web'),
+    ('manage violations', 'web'),
+    ('send violations', 'web'),
+    ('sync master',     'web'),
+    ('cleanup',         'web'),
+    ('manage users',    'web')
+ON CONFLICT (name) DO NOTHING;
+
+-- admin: semua permission
+INSERT INTO role_has_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p WHERE r.name = 'admin'
+ON CONFLICT DO NOTHING;
+
+-- operator: read-only + hanya bisa aktif/nonaktifkan client
+INSERT INTO role_has_permissions (role_id, permission_id)
+SELECT r.id, p.id
+  FROM roles r
+  JOIN permissions p ON p.name IN (
+       'view dashboard', 'view clients', 'view cameras', 'view violations',
+       'view master', 'view sync logs', 'view monitoring', 'manage client status'
+  )
+ WHERE r.name = 'operator'
+ON CONFLICT DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS sync_logs (
     id              SERIAL PRIMARY KEY,
     client_id       INT REFERENCES clients(id) ON DELETE SET NULL,

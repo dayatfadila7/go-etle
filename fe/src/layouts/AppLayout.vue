@@ -18,6 +18,7 @@ const navItems = [
   { path: "/cameras", label: "Kamera", icon: "fa-solid fa-video" },
   { path: "/violations", label: "Pelanggaran", icon: "fa-solid fa-triangle-exclamation" },
   { path: "/monitoring", label: "Monitoring Kinerja", icon: "fa-solid fa-chart-line" },
+  { path: "/users", label: "Pengguna", icon: "fa-solid fa-user-gear", adminOnly: true },
 ];
 
 onMounted(async () => {
@@ -26,6 +27,14 @@ onMounted(async () => {
 
 const userEmail = computed(() => {
   return session.value?.user?.email || "operator@etle.local";
+});
+
+const userRole = computed(() => {
+  return session.value?.role === "admin" ? "admin" : "operator";
+});
+
+const visibleNavItems = computed(() => {
+  return navItems.filter((item) => !item.adminOnly || userRole.value === "admin");
 });
 
 const currentRouteName = computed(() => {
@@ -75,7 +84,7 @@ async function confirmLogout() {
           Menu Navigasi
         </div>
         <router-link
-          v-for="item in navItems"
+          v-for="item in visibleNavItems"
           :key="item.path"
           :to="item.path"
           class="flex items-center gap-3 px-3 py-2.5 rounded text-xs font-medium transition-colors duration-150"
@@ -98,9 +107,14 @@ async function confirmLogout() {
           </div>
           <div class="flex-1 min-w-0">
             <span class="text-xs font-medium text-slate-200 truncate block">{{ userEmail }}</span>
-            <span class="text-[10px] text-emerald-400 flex items-center gap-1.5 font-medium">
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Aktif
+            <span
+              class="text-[10px] font-semibold inline-flex items-center gap-1.5 mt-0.5 px-1.5 py-0.5 rounded"
+              :class="userRole === 'admin'
+                ? 'bg-blue-950/60 text-blue-300 border border-blue-800/50'
+                : 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/50'"
+            >
+              <i :class="['fa-solid', userRole === 'admin' ? 'fa-user-shield' : 'fa-user-check']"></i>
+              {{ userRole === 'admin' ? 'Administrator' : 'Operator' }}
             </span>
           </div>
         </div>

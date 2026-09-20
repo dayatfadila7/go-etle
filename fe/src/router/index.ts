@@ -10,6 +10,7 @@ import CamerasView from "../views/CamerasView.vue";
 import ViolationsView from "../views/ViolationsView.vue";
 import ViolationDetailView from "../views/ViolationDetailView.vue";
 import MonitoringView from "../views/MonitoringView.vue";
+import UsersView from "../views/UsersView.vue";
 
 const routes = [
   {
@@ -62,6 +63,12 @@ const routes = [
         name: "monitoring",
         component: MonitoringView,
       },
+      {
+        path: "users",
+        name: "users",
+        component: UsersView,
+        meta: { requiresAuth: true, roles: ["admin"] },
+      },
     ],
   },
   {
@@ -88,6 +95,13 @@ export async function checkAuth() {
     const data = res?.data || res;
     if (data?.session && data?.user) {
       cachedSession = data;
+      // role diambil dari BFF (/api/me) untuk gating UI (badge, tombol, route)
+      try {
+        const me = await fetch("/api/me").then((r) => r.json()).catch(() => null);
+        cachedSession.role = me?.role || "operator";
+      } catch {
+        cachedSession.role = "operator";
+      }
       lastCheck = now;
       return cachedSession;
     }
@@ -109,6 +123,10 @@ router.beforeEach(async (to, _from, next) => {
     return next({ path: "/login", query: { redirect: to.fullPath } });
   }
   if (to.meta.guestOnly && session) {
+    return next({ path: "/dashboard" });
+  }
+  const roles = to.meta.roles as string[] | undefined;
+  if (roles?.length && !roles.includes(session?.role || "")) {
     return next({ path: "/dashboard" });
   }
   next();

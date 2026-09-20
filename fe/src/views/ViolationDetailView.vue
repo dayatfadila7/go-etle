@@ -175,51 +175,118 @@ async function load() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  window.addEventListener("keydown", onKeydown);
+  load();
+});
 
 // ---------- viewer gambar: zoom & geser (drag-pan) ----------
 const previewSrc = ref("");
-const scale = ref(1);
+const drawerRef = ref<HTMLElement | null>(null);
+const previewImgRef = ref<HTMLImageElement | null>(null);
+const base = ref(1);    // skala "fit layar" (seluruh gambar terlihat)
+const scale = ref(1);   // zoom relatif terhadap base (100% = pas layar)
 const tx = ref(0);
 const ty = ref(0);
 const dragging = ref(false);
 let startX = 0, startY = 0, sTX = 0, sTY = 0;
 
+const MAX_ZOOM = 16;
+
+function effectiveScale() {
+  return (base.value || 1) * scale.value;
+}
+
+// skala agar seluruh gambar muat dalam kotak viewer
+function computeFit() {
+  const box = drawerRef.value;
+  if (!box) return 1;
+  const cw = box.clientWidth, ch = box.clientHeight;
+  if (!cw || !ch) return 1;
+  const img = previewImgRef.value;
+  const nw = img?.naturalWidth || cw, nh = img?.naturalHeight || ch;
+  if (!nw || !nh) return 1;
+  return Math.min(cw / nw, ch / nh, 1);
+}
+
+// batasi posisi gambar agar pinggirannya tidak keluar kotak
+function clampView() {
+  const box = drawerRef.value;
+  if (!box) return;
+  const cw = box.clientWidth, ch = box.clientHeight;
+  const img = previewImgRef.value;
+  const nw = img?.naturalWidth || cw, nh = img?.naturalHeight || ch;
+  const eff = effectiveScale();
+  const clampAxis = (pos: number, size: number, view: number) =>
+    size <= view ? (view - size) / 2 : Math.max(view - size, Math.min(0, pos));
+  tx.value = clampAxis(tx.value, nw * eff, cw);
+  ty.value = clampAxis(ty.value, nh * eff, ch);
+}
+
+function clampEff(s: number) {
+  const b = base.value || 1;
+  const min = b;
+  const max = Math.max(min * MAX_ZOOM, 2);
+  return Math.max(min, Math.min(max, s));
+}
+
 function openPreview(src: string) {
   if (!src) return;
   previewSrc.value = src;
-  resetView();
-}
-
-function clampScale(s: number) {
-  return Math.min(8, Math.max(1, s));
-}
-
-function resetView() {
+  base.value = 1;
   scale.value = 1;
   tx.value = 0;
   ty.value = 0;
 }
 
+function onPreviewLoad() {
+  base.value = computeFit();
+  scale.value = 1;
+  tx.value = 0;
+  ty.value = 0;
+  clampView();
+}
+
+function resetView() {
+  base.value = computeFit();
+  scale.value = 1;
+  tx.value = 0;
+  ty.value = 0;
+  clampView();
+}
+
+// zoom sambil menjaga titik (mx,my relatif kotak) tetap di tempatnya
+function zoomAt(mx: number, my: number, factor: number) {
+  const cur = effectiveScale();
+  const next = clampEff(cur * factor);
+  const k = next / cur;
+  if (k === 1) return;
+  tx.value = mx - (mx - tx.value) * k;
+  ty.value = my - (my - ty.value) * k;
+  scale.value = next / (base.value || 1);
+  clampView();
+}
+
 function zoomBy(factor: number) {
-  const ns = clampScale(scale.value * factor);
-  const k = ns / scale.value - 1;
-  tx.value -= 0;
-  ty.value -= 0;
-  scale.value = ns;
+  const rect = drawerRef.value?.getBoundingClientRect();
+  const cx = rect ? rect.width / 2 : 0;
+  const cy = rect ? rect.height / 2 : 0;
+  zoomAt(cx, cy, factor);
 }
 
 function onWheel(e: WheelEvent) {
-  const step = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-  const cur = scale.value;
-  const ns = clampScale(cur * step);
-  const k = ns / cur - 1;
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  const mx = e.clientX - rect.left - rect.width / 2;
-  const my = e.clientY - rect.top - rect.height / 2;
-  tx.value -= mx * k;
-  ty.value -= my * k;
-  scale.value = ns;
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  zoomAt(mx, my, e.deltaY < 0 ? 1.15 : 1 / 1.15);
+}
+
+function onDblClick(e: MouseEvent) {
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const zoomed = effectiveScale() > (base.value || 1) * 1.5;
+  zoomAt(mx, my, zoomed ? 1 / 2 : 2);
 }
 
 function onPointerDown(e: PointerEvent) {
@@ -238,7 +305,9 @@ function onPointerMove(e: PointerEvent) {
 }
 
 function onPointerUp() {
+  if (!dragging.value) return;
   dragging.value = false;
+  clampView();
 }
 
 function closePreview() {
@@ -246,7 +315,11 @@ function closePreview() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === "Escape") closePreview();
+  if (e.key === "Escape" || e.key === "Esc") closePreview();
+  if (!previewSrc.value) return;
+  if (e.key === "+" || e.key === "=") zoomBy(1.2);
+  if (e.key === "-" || e.key === "_") zoomBy(1 / 1.2);
+  if (e.key === "0") resetView();
 }
 
 onBeforeUnmount(() => {
@@ -408,21 +481,21 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="previewSrc"
-      class="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 bg-black/90 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex flex-col items-center justify-center p-2 bg-black/90 backdrop-blur-sm"
       @click.self="closePreview"
     >
-      <div class="relative w-full max-w-6xl flex flex-col">
+      <div class="relative w-full max-w-[1600px] flex flex-col">
         <!-- Toolbar -->
-        <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center justify-between mb-2">
           <span class="viewer-bar flex items-center gap-2">
             <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
             Bukti Rekaman · {{ v?.plate || "—" }} · {{ fmtEpoch(v?.capture_time) }}
-            <span class="viewer-dim">· {{ Math.round(scale * 100) }}%</span>
+            <span class="viewer-dim">· {{ Math.round(effectiveScale() * 100) }}%</span>
           </span>
           <div class="flex items-center gap-1.5">
-            <button type="button" @click="zoomBy(1.25)" class="viewbtn" title="Perbesar"><i class="fa-solid fa-plus"></i></button>
-            <button type="button" @click="zoomBy(1 / 1.25)" class="viewbtn" title="Perkecil"><i class="fa-solid fa-minus"></i></button>
-            <button type="button" @click="resetView" class="viewbtn" title="Tampilkan pantas layar"><i class="fa-solid fa-expand"></i></button>
+            <button type="button" @click="zoomBy(1.25)" class="viewbtn" title="Perbesar (+)"><i class="fa-solid fa-plus"></i></button>
+            <button type="button" @click="zoomBy(1 / 1.25)" class="viewbtn" title="Perkecil (−)"><i class="fa-solid fa-minus"></i></button>
+            <button type="button" @click="resetView" class="viewbtn" title="Tampilkan pas layar (0)"><i class="fa-solid fa-expand"></i></button>
             <button
               type="button"
               @click="closePreview"
@@ -436,31 +509,37 @@ onBeforeUnmount(() => {
 
         <!-- Area gambar: geser saat dizoom -->
         <div
+          ref="drawerRef"
           class="relative rounded-xl overflow-hidden bg-black border border-slate-700 shadow-2xl select-none touch-none"
-          style="height: 78vh"
+          style="height: 86vh"
           @wheel.prevent="onWheel"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="onPointerUp"
           @pointercancel="onPointerUp"
+          @dblclick="onDblClick"
           :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
         >
           <span class="corner tl"></span><span class="corner tr"></span>
           <span class="corner bl"></span><span class="corner br"></span>
           <img
+            ref="previewImgRef"
             :src="previewSrc"
             alt="Preview besar"
-            class="absolute top-1/2 left-1/2 block max-w-none"
+            class="absolute left-0 top-0 block max-w-none"
             :style="{
-              transform: `translate(calc(-50% + ${tx}px), calc(-50% + ${ty}px)) scale(${scale})`,
-              transition: dragging ? 'none' : 'transform 0.15s ease-out'
+              transform: `translate(${tx}px, ${ty}px) scale(${effectiveScale()})`,
+              transformOrigin: '0 0',
+              transition: dragging ? 'none' : 'transform 0.14s cubic-bezier(0.2, 0.8, 0.25, 1)',
+              willChange: 'transform'
             }"
+            @load="onPreviewLoad"
             draggable="false"
           />
         </div>
 
         <p class="viewer-hint mt-2 text-center font-mono">
-          Klik &amp; geser untuk menggeser gambar · scroll untuk zoom · 100% = pas layar
+          Klik &amp; geser untuk menggeser gambar · scroll / klik 2x untuk zoom · 100% = pas layar · +/−/0 untuk perbesar/pas layar
         </p>
       </div>
     </div>

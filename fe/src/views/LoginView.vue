@@ -10,6 +10,7 @@ const route = useRoute();
 
 const email = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const errorMessage = ref("");
 const isLoading = ref(false);
 
@@ -118,11 +119,19 @@ async function submitLogin() {
             </span>
             <input
               v-model="password"
-              type="password"
+              :type="showPassword ? 'text' : 'password'"
               required
               placeholder="••••••••"
-              class="w-full bg-slate-950 border border-slate-800 text-slate-100 text-xs pl-8 pr-3 py-2.5 rounded focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition"
+              class="w-full bg-slate-950 border border-slate-800 text-slate-100 text-xs pl-8 pr-10 py-2.5 rounded focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition"
             />
+            <button
+              type="button"
+              @click="showPassword = !showPassword"
+              class="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-500 hover:text-slate-300 transition cursor-pointer"
+              :title="showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'"
+            >
+              <i :class="['fa-solid text-xs', showPassword ? 'fa-eye-slash' : 'fa-eye']"></i>
+            </button>
           </div>
         </div>
 

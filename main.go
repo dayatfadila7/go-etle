@@ -166,12 +166,24 @@ func runAddUser(repo *Repository, args []string) {
 	fs := flag.NewFlagSet("adduser", flag.ExitOnError)
 	username := fs.String("username", "", "username (wajib)")
 	email := fs.String("email", "", "email")
-	password := fs.String("password", "", "password (wajib)")
+	password := fs.String("password", "", "password (jika kosong & role operator, dibuat otomatis human-readable)")
 	name := fs.String("name", "", "nama lengkap")
-	role := fs.String("role", "operator", "role")
+	role := fs.String("role", "operator", "role (admin / operator)")
 	fs.Parse(args)
-	if *username == "" || *password == "" {
-		log.Fatal("flag --username dan --password wajib")
+	if *username == "" {
+		log.Fatal("flag --username wajib")
+	}
+	*role = strings.ToLower(strings.TrimSpace(*role))
+	if *role != RoleAdmin && *role != RoleOperator {
+		log.Fatalf("role harus 'admin' atau 'operator', dapat: %q", *role)
+	}
+	if *password == "" {
+		if *role == RoleOperator {
+			*password = GenerateHumanReadablePassword()
+			log.Printf("password otomatis untuk operator: %s", *password)
+		} else {
+			log.Fatal("flag --password wajib untuk role admin")
+		}
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(*password), bcrypt.DefaultCost)
 	if err != nil {
@@ -181,7 +193,7 @@ func runAddUser(repo *Repository, args []string) {
 	if err := repo.CreateUser(u); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("user '%s' dibuat (id=%d)", u.Username, u.ID)
+	log.Printf("user '%s' dibuat (id=%d, role=%s)", u.Username, u.ID, u.Role)
 }
 
 // seed: isi contoh client + kamera + master pelanggaran agar FE tidak kosong.
@@ -211,11 +223,11 @@ func runSeed(repo *Repository, etle *ETLEClient) {
 	if err != nil {
 		log.Fatalf("fetch master: %v", err)
 	}
-	n, err := repo.UpsertMasterViolations(items)
+	total, changed, err := repo.UpsertMasterViolations(items)
 	if err != nil {
 		log.Fatalf("seed master: %v", err)
 	}
-	log.Printf("master seeded: %d (dari /master/list)", n)
+	log.Printf("master seeded: %d kode (dari /master/list, %d baru/diubah)", total, changed)
 }
 
 func runSync(repo *Repository, etle *ETLEClient, args []string) {
@@ -271,7 +283,7 @@ func runSync(repo *Repository, etle *ETLEClient, args []string) {
 		log.Fatalf("sync gagal: %v", err)
 	}
 
-	n, err := repo.UpsertMasterViolations(items)
+	total, changed, err := repo.UpsertMasterViolations(items)
 	if err != nil {
 		_ = repo.CreateSyncLog(&SyncLog{
 			ClientID: clientIDPtr,
@@ -286,11 +298,11 @@ func runSync(repo *Repository, etle *ETLEClient, args []string) {
 		ClientID:      clientIDPtr,
 		Action:        "sync_master",
 		Status:        "success",
-		RecordsSynced: n,
-		Message:       fmt.Sprintf("berhasil sync %d master pelanggaran via %s", n, clientName),
+		RecordsSynced: total,
+		Message:       fmt.Sprintf("berhasil sync %d kode master via %s (%d baru/diubah)", total, clientName, changed),
 	})
 
-	log.Printf("sync berhasil! %d master pelanggaran tersinkron ke database (sumber: %s)", n, clientName)
+	log.Printf("sync berhasil! %d kode master tersinkron ke database (sumber: %s, %d baru/diubah)", total, clientName, changed)
 }
 
 func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string) {
@@ -318,7 +330,9 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 			log.Fatalf("client id %d tidak ditemukan", cid)
 		}
 		if !c.IsActive {
-			log.Fatalf("client id %d tidak aktif, tidak diproses", cid)
+			// Kamera menentukan client masing-masing file; client non-aktif
+			// tetap dilewati per file di bawah.
+			log.Printf("peringatan: client id %d (%s) tidak aktif; data kameranya akan dilewati", cid, c.Name)
 		}
 	}
 
@@ -357,14 +371,12 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 			}
 
 			meta := ParseANPRFilename(path)
-			actualCID := cid
+			var actualCID int64
 			var camID int64
 			if meta.CameraCode != "" {
 				if cam, err := repo.FindCameraByCode(meta.CameraCode); err == nil && cam != nil {
 					camID = cam.ID
-					if actualCID == 0 && cam.ClientID > 0 {
-						actualCID = cam.ClientID
-					}
+					actualCID = cam.ClientID
 					if item.DeviceName == meta.CameraCode && cam.DeviceName != "" {
 						item.DeviceName = cam.DeviceName
 					}
@@ -372,6 +384,28 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 						item.LocationName = cam.LocationName
 					}
 				}
+			}
+
+			// Kode kamera tidak terdaftar di database -> JANGAN diasumsikan milik
+			// client lain. File dilewati: tidak masuk database, tidak dikirim.
+			if actualCID <= 0 {
+				log.Printf("lewatkan %s: kode kamera %q tidak terdaftar di database — tidak diproses", filepath.Base(path), meta.CameraCode)
+				skipped++
+				_ = os.Rename(path, path+".processed")
+				return nil
+			}
+
+			// Client non-aktif -> TIDAK diproses sama sekali (tidak masuk DB, tidak dikirim).
+			camClient, cerr := repo.GetClient(actualCID)
+			if cerr != nil || camClient == nil || !camClient.IsActive {
+				reason := "client tidak ditemukan"
+				if camClient != nil {
+					reason = "client " + camClient.Name + " tidak aktif"
+				}
+				log.Printf("lewatkan %s: %s — tidak diproses", filepath.Base(path), reason)
+				skipped++
+				_ = os.Rename(path, path+".processed")
+				return nil
 			}
 
 			// Hanya kirim pelanggaran dengan plat valid (mirip filter di POST /violations).
@@ -437,7 +471,7 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 			} else {
 				id, err := repo.EnqueueViolation(v)
 				if err == nil {
-					disp.Submit(Job{ViolationID: id, ClientID: cid})
+					disp.Submit(Job{ViolationID: id, ClientID: actualCID})
 					enqueued++
 				}
 			}
@@ -491,6 +525,7 @@ func runServer(cfg *Config, repo *Repository, etle *ETLEClient) {
 	mux.HandleFunc("/monitoring", h.handleMonitoring)
 	mux.HandleFunc("/master", h.handleMaster)
 	mux.HandleFunc("/users", h.handleUsers)
+	mux.HandleFunc("/users/", h.handleUsers)
 
 	addr := ":" + strconv.Itoa(cfg.Port)
 	log.Printf("go-etle server %s (workers=%d)", addr, cfg.WorkerCount)
@@ -561,11 +596,17 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 		case "login":
 			h.setToken(w, r, id)
 			return
+		case "status":
+			h.setClientStatus(w, r, id)
+			return
 		}
 	}
 
 	switch r.Method {
 	case http.MethodGet:
+		if !h.requirePermission(w, r, PermViewClients) {
+			return
+		}
 		if id > 0 {
 			c, err := h.repo.GetClient(id)
 			if err != nil {
@@ -576,15 +617,22 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
+			h.redactClientSecrets(r, c)
 			writeJSON(w, 200, c)
 			return
 		}
 		h.listClients(w, r)
 
 	case http.MethodPost:
+		if !h.requirePermission(w, r, PermCreateClient) {
+			return
+		}
 		h.createClient(w, r)
 
 	case http.MethodPut, http.MethodPatch:
+		if !h.requirePermission(w, r, PermUpdateClient) {
+			return
+		}
 		var c Client
 		if err := readJSON(r, &c); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -608,6 +656,9 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, c)
 
 	case http.MethodDelete:
+		if !h.requirePermission(w, r, PermDeleteClient) {
+			return
+		}
 		if id == 0 {
 			http.Error(w, "client id required", 400)
 			return
@@ -621,6 +672,18 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
+}
+
+// redactClientSecrets menghapus kredensial ETLE dari response untuk role yang
+// tidak punya izin update client (misal operator) — hanya boleh lihat & toggle.
+// auth_token/refresh_token tetap tampil agar status koneksi bisa dipantau.
+func (h *Handler) redactClientSecrets(r *http.Request, c *Client) {
+	if h.hasPermission(r, PermUpdateClient) {
+		return
+	}
+	c.ClientSecret = ""
+	c.Usertoken = ""
+	c.Passtoken = ""
 }
 
 func (h *Handler) createClient(w http.ResponseWriter, r *http.Request) {
@@ -646,10 +709,16 @@ func (h *Handler) listClients(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	for i := range cs {
+		h.redactClientSecrets(r, &cs[i])
+	}
 	writeJSON(w, 200, cs)
 }
 
 func (h *Handler) syncMaster(w http.ResponseWriter, r *http.Request, id int64) {
+	if !h.requirePermission(w, r, PermSyncMaster) {
+		return
+	}
 	c, err := h.repo.GetClient(id)
 	if err != nil || c == nil {
 		http.Error(w, "client not found", 404)
@@ -670,7 +739,7 @@ func (h *Handler) syncMaster(w http.ResponseWriter, r *http.Request, id int64) {
 		http.Error(w, "sync failed: "+err.Error(), 502)
 		return
 	}
-	n, err := h.repo.UpsertMasterViolations(items)
+	total, changed, err := h.repo.UpsertMasterViolations(items)
 	if err != nil {
 		_ = h.repo.CreateSyncLog(&SyncLog{
 			ClientID: &id,
@@ -685,13 +754,16 @@ func (h *Handler) syncMaster(w http.ResponseWriter, r *http.Request, id int64) {
 		ClientID:      &id,
 		Action:        "sync_master",
 		Status:        "success",
-		RecordsSynced: n,
-		Message:       fmt.Sprintf("Berhasil sinkronisasi %d master dari %s", n, c.Name),
+		RecordsSynced: total,
+		Message:       fmt.Sprintf("Berhasil sinkronisasi %d kode master dari %s (%d baru/diubah)", total, c.Name, changed),
 	})
-	writeJSON(w, 200, map[string]interface{}{"synced": n, "items": items})
+	writeJSON(w, 200, map[string]interface{}{"synced": total, "changed": changed, "items": items})
 }
 
 func (h *Handler) setToken(w http.ResponseWriter, r *http.Request, id int64) {
+	if !h.requirePermission(w, r, PermUpdateClient) {
+		return
+	}
 	var body struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
@@ -705,6 +777,43 @@ func (h *Handler) setToken(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+// setClientStatus mengaktifkan/menonaktifkan client. Ini satu-satunya aksi
+// tulis yang boleh dilakukan role operator.
+func (h *Handler) setClientStatus(w http.ResponseWriter, r *http.Request, id int64) {
+	if !h.requirePermission(w, r, PermManageClientState) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		IsActive bool `json:"is_active"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	if id == 0 {
+		http.Error(w, "client id required", 400)
+		return
+	}
+	c, err := h.repo.GetClient(id)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if c == nil {
+		http.Error(w, "client not found", 404)
+		return
+	}
+	if err := h.repo.SetClientActive(id, body.IsActive); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, 200, map[string]interface{}{"id": id, "is_active": body.IsActive, "status": "ok"})
 }
 
 // ---------- cameras ----------
@@ -722,6 +831,9 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		if !h.requirePermission(w, r, PermViewCameras) {
+			return
+		}
 		if id > 0 {
 			c, err := h.repo.GetCamera(id)
 			if err != nil {
@@ -744,6 +856,9 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cs)
 
 	case http.MethodPost:
+		if !h.requirePermission(w, r, PermCreateCamera) {
+			return
+		}
 		var c Camera
 		if err := readJSON(r, &c); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -760,6 +875,9 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 201, c)
 
 	case http.MethodPut, http.MethodPatch:
+		if !h.requirePermission(w, r, PermUpdateCamera) {
+			return
+		}
 		var c Camera
 		if err := readJSON(r, &c); err != nil {
 			http.Error(w, err.Error(), 400)
@@ -783,6 +901,9 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, c)
 
 	case http.MethodDelete:
+		if !h.requirePermission(w, r, PermDeleteCamera) {
+			return
+		}
 		if id == 0 {
 			http.Error(w, "camera id required", 400)
 			return
@@ -803,8 +924,14 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleViolations(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
+		if !h.requirePermission(w, r, PermManageViolations) {
+			return
+		}
 		h.ingestViolations(w, r)
 	case http.MethodGet:
+		if !h.requirePermission(w, r, PermViewViolations) {
+			return
+		}
 		status := r.URL.Query().Get("status")
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
@@ -965,6 +1092,9 @@ func (h *Handler) ingestViolations(w http.ResponseWriter, r *http.Request) {
 // ---------- master ----------
 
 func (h *Handler) handleMaster(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePermission(w, r, PermViewMaster) {
+		return
+	}
 	ms, err := h.repo.ListMaster()
 	if err != nil {
 		http.Error(w, err.Error(), 500)
@@ -976,48 +1106,190 @@ func (h *Handler) handleMaster(w http.ResponseWriter, r *http.Request) {
 // ---------- users ----------
 
 func (h *Handler) handleUsers(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePermission(w, r, PermManageUsers) {
+		return
+	}
+	cleanPath := strings.Trim(r.URL.Path, "/")
+	parts := strings.Split(cleanPath, "/")
+	var id int64
+	if len(parts) >= 2 && parts[0] == "users" {
+		id, _ = strconv.ParseInt(parts[1], 10, 64)
+	}
+
+	// subroutes: /users/{id}/reset-password, /users/{id}/status
+	if len(parts) >= 3 && parts[0] == "users" {
+		switch parts[2] {
+		case "reset-password":
+			h.resetUserPassword(w, r, id)
+			return
+		case "status":
+			h.setUserStatus(w, r, id)
+			return
+		}
+	}
+
 	switch r.Method {
 	case http.MethodGet:
+		if id > 0 {
+			u, err := h.repo.GetUser(id)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			if u == nil {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, 200, u)
+			return
+		}
 		us, err := h.repo.ListUsers()
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
 		writeJSON(w, 200, us)
+
 	case http.MethodPost:
-		var in struct {
-			Username string `json:"username"`
-			Email    string `json:"email"`
-			Password string `json:"password"`
-			Name     string `json:"name"`
-			Role     string `json:"role"`
-		}
-		if err := readJSON(r, &in); err != nil {
-			http.Error(w, err.Error(), 400)
+		if id == 0 {
+			h.createUser(w, r)
 			return
 		}
-		if in.Username == "" || in.Password == "" {
-			http.Error(w, "username and password required", 400)
+		http.Error(w, "method not allowed", 405)
+
+	case http.MethodDelete:
+		if id == 0 {
+			http.Error(w, "user id required", 400)
 			return
 		}
-		hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
-		if err != nil {
+		u, err := h.repo.GetUser(id)
+		if err != nil || u == nil {
+			http.Error(w, "user not found", 404)
+			return
+		}
+		if err := h.repo.DeleteUser(id); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		role := in.Role
-		if role == "" {
-			role = "operator"
-		}
-		u := &User{Username: in.Username, Email: in.Email, PasswordHash: string(hash), Name: in.Name, Role: role, IsActive: true}
-		if err := h.repo.CreateUser(u); err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		writeJSON(w, 201, map[string]interface{}{"id": u.ID, "username": u.Username})
+		writeJSON(w, 200, map[string]interface{}{"status": "deleted", "id": id, "email": u.Email})
+
 	default:
 		http.Error(w, "method not allowed", 405)
 	}
+}
+
+func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		Name     string `json:"name"`
+		Role     string `json:"role"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	if in.Username == "" {
+		http.Error(w, "username required", 400)
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(in.Role))
+	if role == "" {
+		role = RoleOperator
+	}
+	if role != RoleAdmin && role != RoleOperator {
+		http.Error(w, "role harus 'admin' atau 'operator'", 400)
+		return
+	}
+	password := in.Password
+	generated := false
+	if password == "" {
+		if role == RoleOperator {
+			password = GenerateHumanReadablePassword()
+			generated = true
+		} else {
+			http.Error(w, "password required untuk role admin", 400)
+			return
+		}
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	u := &User{Username: in.Username, Email: in.Email, PasswordHash: string(hash), Name: in.Name, Role: role, IsActive: true}
+	if err := h.repo.CreateUser(u); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	resp := map[string]interface{}{
+		"id": u.ID, "username": u.Username, "email": u.Email, "name": u.Name, "role": u.Role,
+	}
+	if generated {
+		resp["password"] = password
+	}
+	writeJSON(w, 201, resp)
+}
+
+func (h *Handler) resetUserPassword(w http.ResponseWriter, r *http.Request, id int64) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if id == 0 {
+		http.Error(w, "user id required", 400)
+		return
+	}
+	u, err := h.repo.GetUser(id)
+	if err != nil || u == nil {
+		http.Error(w, "user not found", 404)
+		return
+	}
+	password := GenerateHumanReadablePassword()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if err := h.repo.UpdateUserPassword(id, string(hash)); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"id": u.ID, "username": u.Username, "email": u.Email,
+		"password": password, "role": u.Role,
+	})
+}
+
+func (h *Handler) setUserStatus(w http.ResponseWriter, r *http.Request, id int64) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if id == 0 {
+		http.Error(w, "user id required", 400)
+		return
+	}
+	var body struct {
+		IsActive bool `json:"is_active"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	u, err := h.repo.GetUser(id)
+	if err != nil || u == nil {
+		http.Error(w, "user not found", 404)
+		return
+	}
+	if err := h.repo.SetUserActive(id, body.IsActive); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"id": id, "email": u.Email, "is_active": body.IsActive, "status": "ok",
+	})
 }
 
 // ---------- dashboard, sync & cleanup ----------
@@ -1027,10 +1299,20 @@ func (h *Handler) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	if !h.requirePermission(w, r, PermViewDashboard) {
+		return
+	}
 	stats, err := h.repo.GetDashboardStats()
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	// Retensi diambil dari konfigurasi (.env RETENTION_DAYS) agar angka di
+	// dashboard konsisten dengan policy cleanup yang benar-benar berjalan.
+	if h.cfg != nil && h.cfg.RetentionDays > 0 {
+		stats.RetentionDays = h.cfg.RetentionDays
+	} else {
+		stats.RetentionDays = 2
 	}
 	writeJSON(w, 200, stats)
 }
@@ -1038,6 +1320,9 @@ func (h *Handler) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleSyncLogs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermViewSyncLogs) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -1053,6 +1338,9 @@ func (h *Handler) handleSyncLogs(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleViolationDetail(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermViewViolations) {
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -1077,6 +1365,9 @@ func (h *Handler) handleViolationDetail(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) handleMonitoring(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermViewMonitoring) {
 		return
 	}
 	sys := readLogTSV("/var/log/etle-system-perf.log", 60)
@@ -1140,6 +1431,9 @@ func (h *Handler) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	if !h.requirePermission(w, r, PermSyncMaster) {
+		return
+	}
 	var items []MasterViolation
 	var lastErr error
 
@@ -1180,7 +1474,7 @@ func (h *Handler) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	n, err := h.repo.UpsertMasterViolations(items)
+	total, changed, err := h.repo.UpsertMasterViolations(items)
 	if err != nil {
 		_ = h.repo.CreateSyncLog(&SyncLog{
 			Action:  "sync_master",
@@ -1191,14 +1485,14 @@ func (h *Handler) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg := fmt.Sprintf("Berhasil sinkronisasi %d master pelanggaran", n)
+	msg := fmt.Sprintf("Berhasil sinkronisasi %d kode master pelanggaran (%d baru/diubah)", total, changed)
 	_ = h.repo.CreateSyncLog(&SyncLog{
 		Action:        "sync_master",
 		Status:        "success",
-		RecordsSynced: n,
+		RecordsSynced: total,
 		Message:       msg,
 	})
-	writeJSON(w, 200, map[string]interface{}{"status": "ok", "synced": n, "items": len(items), "message": msg})
+	writeJSON(w, 200, map[string]interface{}{"status": "ok", "synced": total, "changed": changed, "items": len(items), "message": msg})
 }
 
 // handleSendPending mengirim seluruh antrean pending ke ETLE secara batch
@@ -1207,6 +1501,9 @@ func (h *Handler) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleSendPending(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermSendViolations) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -1222,6 +1519,9 @@ func (h *Handler) handleSendPending(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleSendOne(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermSendViolations) {
 		return
 	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -1241,6 +1541,9 @@ func (h *Handler) handleSendOne(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if !h.requirePermission(w, r, PermCleanup) {
 		return
 	}
 	days := 2
