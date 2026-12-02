@@ -11,14 +11,14 @@ const session = ref<any>(null);
 const showLogoutModal = ref(false);
 const isLoggingOut = ref(false);
 
-const navItems = [
+const navItems: { path: string; label: string; icon: string; roles?: string[] }[] = [
   { path: "/dashboard", label: "Dashboard", icon: "fa-solid fa-gauge-high" },
-  { path: "/clients", label: "Klien (Polres/Polda)", icon: "fa-solid fa-building-shield" },
-  { path: "/master-pelanggaran", label: "Master Pelanggaran", icon: "fa-solid fa-book-bookmark" },
+  { path: "/clients", label: "Klien (Polres/Polda)", icon: "fa-solid fa-building-shield", roles: ["admin", "operator"] },
+  { path: "/master-pelanggaran", label: "Master Pelanggaran", icon: "fa-solid fa-book-bookmark", roles: ["admin", "operator"] },
   { path: "/cameras", label: "Kamera", icon: "fa-solid fa-video" },
   { path: "/violations", label: "Pelanggaran", icon: "fa-solid fa-triangle-exclamation" },
-  { path: "/monitoring", label: "Monitoring Kinerja", icon: "fa-solid fa-chart-line" },
-  { path: "/users", label: "Pengguna", icon: "fa-solid fa-user-gear", adminOnly: true },
+  { path: "/monitoring", label: "Monitoring Kinerja", icon: "fa-solid fa-chart-line", roles: ["admin", "operator"] },
+  { path: "/users", label: "Pengguna", icon: "fa-solid fa-user-gear", roles: ["admin"] },
 ];
 
 onMounted(async () => {
@@ -30,11 +30,13 @@ const userEmail = computed(() => {
 });
 
 const userRole = computed(() => {
-  return session.value?.role === "admin" ? "admin" : "operator";
+  const r = String(session.value?.role || "operator");
+  return r === "admin" || r === "client" ? r : "operator";
 });
 
 const visibleNavItems = computed(() => {
-  return navItems.filter((item) => !item.adminOnly || userRole.value === "admin");
+  const role = userRole.value;
+  return navItems.filter((item) => !item.roles || item.roles.includes(role));
 });
 
 const currentRouteName = computed(() => {
@@ -111,10 +113,12 @@ async function confirmLogout() {
               class="text-[10px] font-semibold inline-flex items-center gap-1.5 mt-0.5 px-1.5 py-0.5 rounded"
               :class="userRole === 'admin'
                 ? 'bg-blue-950/60 text-blue-300 border border-blue-800/50'
+                : userRole === 'client'
+                ? 'bg-amber-950/60 text-amber-300 border border-amber-800/50'
                 : 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/50'"
             >
-              <i :class="['fa-solid', userRole === 'admin' ? 'fa-user-shield' : 'fa-user-check']"></i>
-              {{ userRole === 'admin' ? 'Administrator' : 'Operator' }}
+              <i :class="['fa-solid', userRole === 'admin' ? 'fa-user-shield' : userRole === 'client' ? 'fa-building' : 'fa-user-check']"></i>
+              {{ userRole === 'admin' ? 'Administrator' : userRole === 'client' ? 'Client' : 'Operator' }}
             </span>
           </div>
         </div>

@@ -205,7 +205,7 @@ func runSeed(repo *Repository, etle *ETLEClient) {
 		ClientSecret: "ganti_dengan_dari_tim_etle",
 		Usertoken:    "sample",
 		Passtoken:    "sample",
-		BaseURL:      "https://api-etle.polri.go.id",
+		BaseURL:      "http://api-etle.polri.go.id",
 		IsActive:     true,
 	}
 	if err := repo.CreateClient(c); err != nil {
@@ -373,8 +373,10 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 			meta := ParseANPRFilename(path)
 			var actualCID int64
 			var camID int64
+			var camObj *Camera
 			if meta.CameraCode != "" {
 				if cam, err := repo.FindCameraByCode(meta.CameraCode); err == nil && cam != nil {
+					camObj = cam
 					camID = cam.ID
 					actualCID = cam.ClientID
 					if item.DeviceName == meta.CameraCode && cam.DeviceName != "" {
@@ -384,6 +386,15 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 						item.LocationName = cam.LocationName
 					}
 				}
+			}
+
+			// Kamera nonaktif -> file dilewati (tidak masuk DB, tidak dikirim),
+			// sama seperti client nonaktif. Status bisa di-toggle lewat FE.
+			if camObj != nil && camObj.Status != "" && camObj.Status != "active" {
+				log.Printf("lewatkan %s: kamera %q status %s — tidak diproses", filepath.Base(path), meta.CameraCode, camObj.Status)
+				skipped++
+				_ = os.Rename(path, path+".processed")
+				return nil
 			}
 
 			// Kode kamera tidak terdaftar di database -> JANGAN diasumsikan milik
@@ -423,7 +434,7 @@ func runImportXML(cfg *Config, repo *Repository, etle *ETLEClient, args []string
 			// karena ETLE mencocokkan violationCode dengan daftar masternya.
 			etleCode, ok := MapViolationCode(item.ViolationCode)
 			if !ok {
-				log.Printf("lewatkan %s: violation_code %q tidak punya mapping ke ETLE", filepath.Base(path), item.ViolationCode)
+				log.Printf("lewatkan %s: violation_code %q tidak punya mapping ke ETLE (client %s, kamera %s)", filepath.Base(path), item.ViolationCode, camClient.Name, meta.CameraCode)
 				skipped++
 				_ = os.Rename(path, path+".processed")
 				return nil
@@ -607,6 +618,10 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 		if !h.requirePermission(w, r, PermViewClients) {
 			return
 		}
+		scope, ok := h.requireScope(w, r)
+		if !ok {
+			return
+		}
 		if id > 0 {
 			c, err := h.repo.GetClient(id)
 			if err != nil {
@@ -617,8 +632,27 @@ func (h *Handler) handleClients(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
+			if scope > 0 && c.ID != scope {
+				http.NotFound(w, r)
+				return
+			}
 			h.redactClientSecrets(r, c)
 			writeJSON(w, 200, c)
+			return
+		}
+		// Role client hanya boleh melihat client-nya sendiri.
+		if scope > 0 {
+			c, err := h.repo.GetClient(scope)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			out := []Client{}
+			if c != nil {
+				h.redactClientSecrets(r, c)
+				out = append(out, *c)
+			}
+			writeJSON(w, 200, out)
 			return
 		}
 		h.listClients(w, r)
@@ -834,6 +868,10 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 		if !h.requirePermission(w, r, PermViewCameras) {
 			return
 		}
+		scope, ok := h.requireScope(w, r)
+		if !ok {
+			return
+		}
 		if id > 0 {
 			c, err := h.repo.GetCamera(id)
 			if err != nil {
@@ -844,10 +882,17 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
+			if scope > 0 && c.ClientID != scope {
+				http.NotFound(w, r)
+				return
+			}
 			writeJSON(w, 200, c)
 			return
 		}
 		clientID, _ := strconv.ParseInt(r.URL.Query().Get("client_id"), 10, 64)
+		if scope > 0 {
+			clientID = scope
+		}
 		cs, err := h.repo.ListCameras(clientID)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
@@ -889,6 +934,35 @@ func (h *Handler) handleCameras(w http.ResponseWriter, r *http.Request) {
 		if c.ID == 0 {
 			http.Error(w, "camera id required", 400)
 			return
+		}
+		// Operator: edit terbatas hanya nama perangkat, lokasi, alamat & status.
+		// Klien, kode unik, dan koordinat dikunci (khusus admin).
+		if roleOf(r) == RoleOperator {
+			existing, gerr := h.repo.GetCamera(c.ID)
+			if gerr != nil {
+				http.Error(w, gerr.Error(), 500)
+				return
+			}
+			if existing == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if (c.ClientID != 0 && c.ClientID != existing.ClientID) ||
+				(strings.TrimSpace(c.CameraCode) != "" && c.CameraCode != existing.CameraCode) {
+				http.Error(w, "operator hanya boleh mengubah nama perangkat, lokasi, alamat, dan status kamera", http.StatusForbidden)
+				return
+			}
+			if c.Status != "" && c.Status != "active" && c.Status != "inactive" {
+				http.Error(w, "status harus active atau inactive", 400)
+				return
+			}
+			c.ClientID = existing.ClientID
+			c.CameraCode = existing.CameraCode
+			c.Latitude = existing.Latitude
+			c.Longitude = existing.Longitude
+			if c.Status == "" {
+				c.Status = existing.Status
+			}
 		}
 		if c.ClientID == 0 || c.DeviceName == "" {
 			http.Error(w, "client_id and device_name required", 400)
@@ -932,6 +1006,10 @@ func (h *Handler) handleViolations(w http.ResponseWriter, r *http.Request) {
 		if !h.requirePermission(w, r, PermViewViolations) {
 			return
 		}
+		scope, ok := h.requireScope(w, r)
+		if !ok {
+			return
+		}
 		status := r.URL.Query().Get("status")
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
@@ -941,7 +1019,7 @@ func (h *Handler) handleViolations(w http.ResponseWriter, r *http.Request) {
 		if perPage <= 0 {
 			perPage = 20
 		}
-		vs, total, err := h.repo.ListViolations(status, page, perPage)
+		vs, total, err := h.repo.ListViolations(status, page, perPage, scope)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -1185,6 +1263,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Name     string `json:"name"`
 		Role     string `json:"role"`
+		ClientID int64  `json:"client_id"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		http.Error(w, err.Error(), 400)
@@ -1198,14 +1277,25 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = RoleOperator
 	}
-	if role != RoleAdmin && role != RoleOperator {
-		http.Error(w, "role harus 'admin' atau 'operator'", 400)
+	if role != RoleAdmin && role != RoleOperator && role != RoleClient {
+		http.Error(w, "role harus 'admin', 'operator', atau 'client'", 400)
 		return
+	}
+	if role == RoleClient {
+		if in.ClientID <= 0 {
+			http.Error(w, "client_id wajib diisi untuk role client", 400)
+			return
+		}
+		c, cerr := h.repo.GetClient(in.ClientID)
+		if cerr != nil || c == nil {
+			http.Error(w, "client tidak ditemukan", 400)
+			return
+		}
 	}
 	password := in.Password
 	generated := false
 	if password == "" {
-		if role == RoleOperator {
+		if role == RoleOperator || role == RoleClient {
 			password = GenerateHumanReadablePassword()
 			generated = true
 		} else {
@@ -1218,13 +1308,13 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	u := &User{Username: in.Username, Email: in.Email, PasswordHash: string(hash), Name: in.Name, Role: role, IsActive: true}
+	u := &User{Username: in.Username, Email: in.Email, PasswordHash: string(hash), Name: in.Name, Role: role, ClientID: in.ClientID, IsActive: true}
 	if err := h.repo.CreateUser(u); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
 	resp := map[string]interface{}{
-		"id": u.ID, "username": u.Username, "email": u.Email, "name": u.Name, "role": u.Role,
+		"id": u.ID, "username": u.Username, "email": u.Email, "name": u.Name, "role": u.Role, "client_id": u.ClientID,
 	}
 	if generated {
 		resp["password"] = password
@@ -1302,7 +1392,11 @@ func (h *Handler) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 	if !h.requirePermission(w, r, PermViewDashboard) {
 		return
 	}
-	stats, err := h.repo.GetDashboardStats()
+	scope, ok := h.requireScope(w, r)
+	if !ok {
+		return
+	}
+	stats, err := h.repo.GetDashboardStats(scope)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -1325,8 +1419,12 @@ func (h *Handler) handleSyncLogs(w http.ResponseWriter, r *http.Request) {
 	if !h.requirePermission(w, r, PermViewSyncLogs) {
 		return
 	}
+	scope, ok := h.requireScope(w, r)
+	if !ok {
+		return
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	logs, err := h.repo.ListSyncLogs(limit)
+	logs, err := h.repo.ListSyncLogs(limit, scope)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -1343,6 +1441,10 @@ func (h *Handler) handleViolationDetail(w http.ResponseWriter, r *http.Request) 
 	if !h.requirePermission(w, r, PermViewViolations) {
 		return
 	}
+	scope, ok := h.requireScope(w, r)
+	if !ok {
+		return
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.Error(w, "invalid id", 400)
@@ -1354,6 +1456,10 @@ func (h *Handler) handleViolationDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if vd == nil {
+		http.Error(w, "not found", 404)
+		return
+	}
+	if scope > 0 && vd.ClientID != scope {
 		http.Error(w, "not found", 404)
 		return
 	}

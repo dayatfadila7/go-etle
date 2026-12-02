@@ -259,7 +259,7 @@ onMounted(async () => {
           <label class="block text-xs font-medium text-slate-300 mb-1">Base URL Endpoint</label>
           <input
             v-model="newClient.base_url"
-            placeholder="https://api-etle.polri.go.id (default)"
+            placeholder="http://api-etle.polri.go.id (default)"
             class="w-full bg-slate-950 border border-slate-800 text-slate-100 text-xs px-3 py-2 rounded-lg focus:outline-none focus:border-blue-500"
           />
         </div>
@@ -467,7 +467,7 @@ onMounted(async () => {
               <label class="block text-xs font-medium text-slate-300 mb-1">Base URL Endpoint</label>
               <input
                 v-model="editingClient.base_url"
-                placeholder="https://api-etle.polri.go.id"
+                placeholder="http://api-etle.polri.go.id"
                 class="w-full bg-slate-950 border border-slate-800 text-slate-100 text-xs px-3 py-2 rounded-lg focus:outline-none focus:border-blue-500"
               />
             </div>

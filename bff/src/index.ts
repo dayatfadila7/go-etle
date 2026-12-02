@@ -14,9 +14,10 @@ app.use(express.json());
 
 const GO_API = process.env.GO_API_URL || "http://localhost:8080";
 const ROLE_HEADER = "X-User-Role";
+const CLIENT_HEADER = "X-Client-Id";
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "";
 
-const ALLOWED_ROLES = ["admin", "operator"];
+const ALLOWED_ROLES = ["admin", "operator", "client"];
 
 // role utama diambil dari tabel `users` (Go). Bila tidak ketemu, fallback ke
 // ADMIN_EMAIL (admin) atau operator. Operator = role paling terbatas.
@@ -37,6 +38,26 @@ async function resolveRole(email?: string | null): Promise<string> {
   return email === ADMIN_EMAIL ? "admin" : "operator";
 }
 
+// resolveAccess = role + ikatan client (client_id) dari tabel users (Go).
+// client_id hanya relevan untuk role client: dikirim ke Go sebagai header
+// X-Client-Id agar data difilter per-baris (hanya milik client tersebut).
+async function resolveAccess(email?: string | null): Promise<{ role: string; clientId: number }> {
+  const role = await resolveRole(email);
+  let clientId = 0;
+  if (role === "client") {
+    try {
+      const { rows } = await pgPool.query<any>(
+        `SELECT COALESCE(client_id, 0) AS cid FROM users WHERE email = $1 LIMIT 1`,
+        [email],
+      );
+      clientId = Number(rows[0]?.cid || 0);
+    } catch {
+      // kolom client_id mungkin belum ada
+    }
+  }
+  return { role, clientId };
+}
+
 // cari akun better-auth berdasarkan email (untuk admin plugin: ban/unban/delete/set password)
 async function findBetterAuthUserByEmail(email?: string | null): Promise<{ id: string; email: string } | null> {
   if (!email) return null;
@@ -53,18 +74,18 @@ async function applyAuth(
   req: express.Request,
   res: express.Response,
   requiredRole?: string,
-): Promise<{ email: string; name: string; role: string } | null> {
+): Promise<{ email: string; name: string; role: string; clientId: number } | null> {
   const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
   if (!session?.user) {
     res.status(401).json({ error: "unauthorized" });
     return null;
   }
-  const role = await resolveRole(session.user.email);
+  const { role, clientId } = await resolveAccess(session.user.email);
   if (requiredRole && role !== requiredRole) {
     res.status(403).json({ error: "forbidden: butuh role " + requiredRole });
     return null;
   }
-  return { email: session.user.email, name: session.user.name, role };
+  return { email: session.user.email, name: session.user.name, role, clientId };
 }
 
 // siapa saya (email + role) untuk kebutuhan UI (badge role, gating tombol)
@@ -79,9 +100,11 @@ app.get("/api/users", async (req, res) => {
   if (!(await applyAuth(req, res, "admin"))) return;
   try {
     const { rows } = await pgPool.query(
-      `SELECT id, username, COALESCE(email,'') AS email, COALESCE(name,'') AS name,
-              role, is_active, created_at
-         FROM users ORDER BY id`,
+      `SELECT u.id, u.username, COALESCE(u.email,'') AS email, COALESCE(u.name,'') AS name,
+              u.role, u.is_active, u.created_at,
+              COALESCE(u.client_id,0) AS client_id, COALESCE(cl.name,'') AS client_name
+         FROM users u LEFT JOIN clients cl ON cl.id = u.client_id
+        ORDER BY u.id`,
     );
     res.json(rows);
   } catch (e: any) {
@@ -99,9 +122,14 @@ app.post("/api/users", async (req, res) => {
   const username = String(body.username || "").trim();
   const email = String(body.email || "").trim().toLowerCase();
   const name = String(body.name || "").trim();
+  const role = String(body.role || "operator").trim().toLowerCase() === "client" ? "client" : "operator";
+  const client_id = Number(body.client_id || 0);
 
   if (!username || !email) {
     return res.status(400).json({ error: "username dan email wajib diisi" });
+  }
+  if (role === "client" && (!client_id || Number.isNaN(client_id))) {
+    return res.status(400).json({ error: "client_id wajib dipilih untuk role client" });
   }
 
   // cegah duplikat akun better-auth
@@ -114,7 +142,7 @@ app.post("/api/users", async (req, res) => {
     // tabel "user" better-auth belum ada -> biarkan Go menolak duplikat username
   }
 
-  // Go yang generate password human-readable untuk role operator
+  // Go yang generate password human-readable untuk role operator/client
   let upstream: Response;
   try {
     upstream = await fetch(GO_API + "/users", {
@@ -124,7 +152,7 @@ app.post("/api/users", async (req, res) => {
         [ROLE_HEADER]: "admin",
         "X-User-Email": me.email,
       },
-      body: JSON.stringify({ username, email, name, role: "operator" }),
+      body: JSON.stringify({ username, email, name, role, client_id }),
     });
   } catch (e: any) {
     return res.status(502).json({ error: e?.message || "bad gateway ke Go API" });
@@ -310,7 +338,7 @@ app.use("/api/data", async (req, res) => {
   if (!session) {
     return res.status(401).json({ error: "unauthorized" });
   }
-  const role = await resolveRole(session.user?.email);
+  const { role, clientId } = await resolveAccess(session.user?.email);
   const url = GO_API + req.originalUrl.replace(/^\/api\/data/, "");
   const body = ["GET", "HEAD"].includes(req.method) ? undefined : JSON.stringify(req.body);
   try {
@@ -319,6 +347,7 @@ app.use("/api/data", async (req, res) => {
       headers: {
         "Content-Type": "application/json",
         [ROLE_HEADER]: role,
+        [CLIENT_HEADER]: String(clientId),
       },
       body,
     });

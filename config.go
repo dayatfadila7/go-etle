@@ -46,7 +46,7 @@ func LoadConfig() *Config {
 		DBUser:     getenv("DB_USERNAME", "ursa"),
 		DBPassword: getenv("DB_PASSWORD", ""),
 		DBName:     getenv("DB_NAME", "etle"),
-		ETLEBase:   getenv("ETLE_BASE_URL", "https://api-etle.polri.go.id"),
+		ETLEBase:   getenv("ETLE_BASE_URL", "http://api-etle.polri.go.id"),
 		WorkerCount: getenvInt("WORKER_COUNT", 8),
 		QueueSize:  getenvInt("JOB_QUEUE_SIZE", 1000),
 		MaxRetry:        getenvInt("MAX_RETRY", 5),

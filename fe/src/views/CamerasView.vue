@@ -9,6 +9,7 @@ const filterClientId = ref<string | number>("");
 const isLoading = ref(false);
 const showAddForm = ref(false);
 const isAdmin = ref(false);
+const userRole = ref("operator");
 const notice = ref("");
 const noticeType = ref<"success" | "error">("success");
 
@@ -124,6 +125,7 @@ async function confirmDeleteCamera() {
 onMounted(async () => {
   const session = await checkAuth();
   isAdmin.value = session?.role === "admin";
+  userRole.value = session?.role || "operator";
   loadCameras();
   loadClients();
 });
@@ -343,19 +345,21 @@ onMounted(async () => {
                 </span>
               </td>
               <td class="py-3 px-4 text-right">
-                <div v-if="isAdmin" class="flex items-center justify-end gap-1.5">
-                  <!-- Edit Button -->
+                <div class="flex items-center justify-end gap-1.5">
+                  <!-- Edit Button (admin & operator) -->
                   <button
+                    v-if="userRole !== 'client'"
                     @click="openEdit(c)"
                     class="bg-white hover:bg-blue-50 text-blue-600 border border-slate-300 hover:border-blue-400 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-blue-400 dark:border-slate-700 text-xs px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer"
-                    title="Edit Data Kamera"
+                    :title="isAdmin ? 'Edit Data Kamera' : 'Edit nama, lokasi, alamat & status kamera'"
                   >
                     <i class="fa-solid fa-pen-to-square text-[11px]"></i>
                     <span>Edit</span>
                   </button>
 
-                  <!-- Delete Button (Softdelete) -->
+                  <!-- Delete Button (Softdelete, admin only) -->
                   <button
+                    v-if="isAdmin"
                     @click="openDelete(c)"
                     class="bg-white hover:bg-rose-50 text-rose-600 border border-slate-300 hover:border-rose-400 dark:bg-slate-800 dark:hover:bg-rose-950/60 dark:text-rose-400 dark:border-slate-700 text-xs px-2 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer"
                     title="Hapus Kamera (Soft Delete)"
@@ -363,7 +367,6 @@ onMounted(async () => {
                     <i class="fa-solid fa-trash-can text-[11px]"></i>
                   </button>
                 </div>
-                <span v-else class="text-[10px] text-slate-500 italic">Hanya lihat</span>
               </td>
             </tr>
           </tbody>
@@ -385,7 +388,10 @@ onMounted(async () => {
               </div>
               <div>
                 <h3 class="text-sm font-bold text-slate-900 dark:text-white tracking-wide">Edit Perangkat Kamera</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400">ID Kamera: #{{ editingCamera.id }}</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                  ID Kamera: #{{ editingCamera.id }}
+                  <span v-if="!isAdmin" class="text-amber-500">· operator: hanya nama, lokasi, alamat & status</span>
+                </p>
               </div>
             </div>
             <button @click="editingCamera = null" class="text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer">
@@ -403,8 +409,9 @@ onMounted(async () => {
                 <input
                   v-model="editingCamera.camera_code"
                   required
+                  :disabled="!isAdmin"
                   placeholder="cth: UNIX1"
-                  class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-blue-500"
+                  class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs px-3 py-2 rounded-lg font-mono focus:outline-none focus:border-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -427,7 +434,8 @@ onMounted(async () => {
                 <select
                   v-model="editingCamera.client_id"
                   required
-                  class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs px-3 py-2 rounded-lg focus:outline-none focus:border-blue-500 cursor-pointer"
+                  :disabled="!isAdmin"
+                  class="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-xs px-3 py-2 rounded-lg focus:outline-none focus:border-blue-500 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="" disabled>-- Pilih Klien / Satlantas --</option>
                   <option v-for="cl in clients" :key="cl.id" :value="cl.id">

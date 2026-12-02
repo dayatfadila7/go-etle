@@ -37,11 +37,13 @@ const routes = [
         path: "clients",
         name: "clients",
         component: ClientsView,
+        meta: { roles: ["admin", "operator"] },
       },
       {
         path: "master-pelanggaran",
         name: "master-pelanggaran",
         component: MasterView,
+        meta: { roles: ["admin", "operator"] },
       },
       {
         path: "cameras",
@@ -62,6 +64,7 @@ const routes = [
         path: "monitoring",
         name: "monitoring",
         component: MonitoringView,
+        meta: { roles: ["admin", "operator"] },
       },
       {
         path: "users",

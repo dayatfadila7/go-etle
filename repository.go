@@ -401,7 +401,7 @@ func (r *Repository) FailOrRetry(id int64, attemptsSoFar, maxRetry int, errMsg s
 }
 
 // ListViolations mengembalikan halaman data violations beserta total tanpa filter status.
-func (r *Repository) ListViolations(status string, page, perPage int) ([]Violation, int64, error) {
+func (r *Repository) ListViolations(status string, page, perPage int, clientID int64) ([]Violation, int64, error) {
 	if perPage <= 0 {
 		perPage = 20
 	}
@@ -412,14 +412,15 @@ func (r *Repository) ListViolations(status string, page, perPage int) ([]Violati
 		page = 1
 	}
 	var total int64
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE ($1='' OR status=$1)`, status).Scan(&total); err != nil {
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE ($1='' OR status=$1) AND ($2=0 OR client_id=$2)`, status, clientID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := r.db.Query(
 		`SELECT id, client_id, device_name, plate, violation_code, violation_name, status,
 		        COALESCE(response_status,0), attempts, COALESCE(capture_time,0), sent_at, created_at
-		 FROM violations WHERE ($1='' OR status=$1) ORDER BY id DESC LIMIT $2 OFFSET $3`,
-		status, perPage, (page-1)*perPage,
+		 FROM violations WHERE ($1='' OR status=$1) AND ($2=0 OR client_id=$2)
+		 ORDER BY id DESC LIMIT $3 OFFSET $4`,
+		status, clientID, perPage, (page-1)*perPage,
 	)
 	if err != nil {
 		return nil, 0, err
@@ -460,10 +461,14 @@ func (r *Repository) GetCameraByID(id int64) (*Camera, error) {
 }
 
 func (r *Repository) CreateUser(u *User) error {
+	var cid interface{}
+	if u.ClientID > 0 {
+		cid = u.ClientID
+	}
 	return r.db.QueryRow(
-		`INSERT INTO users(username, email, password_hash, name, role, is_active)
-		 VALUES($1,$2,$3,$4,$5,true) RETURNING id`,
-		u.Username, u.Email, u.PasswordHash, u.Name, u.Role,
+		`INSERT INTO users(username, email, password_hash, name, role, client_id, is_active)
+		 VALUES($1,$2,$3,$4,$5,$6,true) RETURNING id`,
+		u.Username, u.Email, u.PasswordHash, u.Name, u.Role, cid,
 	).Scan(&u.ID)
 }
 
@@ -481,7 +486,9 @@ func (r *Repository) GetUserByUsername(username string) (*User, error) {
 }
 
 func (r *Repository) ListUsers() ([]User, error) {
-	rows, err := r.db.Query(`SELECT id, username, email, name, role, is_active FROM users ORDER BY id`)
+	rows, err := r.db.Query(`SELECT u.id, u.username, COALESCE(u.email,''), COALESCE(u.name,''), u.role,
+		COALESCE(u.client_id,0), COALESCE(cl.name,''), u.is_active
+		FROM users u LEFT JOIN clients cl ON cl.id=u.client_id ORDER BY u.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +496,7 @@ func (r *Repository) ListUsers() ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.Name, &u.Role, &u.IsActive); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.Name, &u.Role, &u.ClientID, &u.ClientName, &u.IsActive); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -500,9 +507,9 @@ func (r *Repository) ListUsers() ([]User, error) {
 func (r *Repository) GetUser(id int64) (*User, error) {
 	u := &User{}
 	err := r.db.QueryRow(
-		`SELECT id, username, email, COALESCE(password_hash,''), name, role, is_active
+		`SELECT id, username, email, COALESCE(password_hash,''), name, role, COALESCE(client_id,0), is_active
 		 FROM users WHERE id=$1`, id,
-	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Name, &u.Role, &u.IsActive)
+	).Scan(&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Name, &u.Role, &u.ClientID, &u.IsActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -532,16 +539,20 @@ func (r *Repository) CreateSyncLog(sl *SyncLog) error {
 	).Scan(&sl.ID, &sl.CreatedAt)
 }
 
-func (r *Repository) ListSyncLogs(limit int) ([]SyncLog, error) {
+func (r *Repository) ListSyncLogs(limit int, clientID int64) ([]SyncLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	rows, err := r.db.Query(
-		`SELECT s.id, s.client_id, COALESCE(c.name, 'Public / All'), s.action, s.status, s.records_synced, COALESCE(s.message, ''), s.created_at
+	args := []interface{}{limit}
+	q := `SELECT s.id, s.client_id, COALESCE(c.name, 'Public / All'), s.action, s.status, s.records_synced, COALESCE(s.message, ''), s.created_at
 		 FROM sync_logs s
-		 LEFT JOIN clients c ON s.client_id = c.id
-		 ORDER BY s.id DESC LIMIT $1`, limit,
-	)
+		 LEFT JOIN clients c ON s.client_id = c.id`
+	if clientID > 0 {
+		q += ` WHERE s.client_id=$2`
+		args = append(args, clientID)
+	}
+	q += ` ORDER BY s.id DESC LIMIT $1`
+	rows, err := r.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -568,15 +579,41 @@ func (r *Repository) PurgeOldViolations(days int) (int64, error) {
 	return res.RowsAffected()
 }
 
-func (r *Repository) GetDashboardStats() (*DashboardStats, error) {
+func (r *Repository) GetDashboardStats(clientID int64) (*DashboardStats, error) {
 	s := &DashboardStats{RetentionDays: 2}
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations`).Scan(&s.TotalViolations)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='pending'`).Scan(&s.Pending)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='processing'`).Scan(&s.Processing)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='sent'`).Scan(&s.Sent)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM violations WHERE status='failed'`).Scan(&s.Failed)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM clients WHERE is_active=true AND deleted_at IS NULL`).Scan(&s.TotalClients)
-	_ = r.db.QueryRow(`SELECT COUNT(*) FROM cameras WHERE status='active' AND deleted_at IS NULL`).Scan(&s.TotalCameras)
+	// clientID>0 -> hanya data milik client tersebut (role client).
+	countV := func(status string) int64 {
+		var n int64
+		var q string
+		var args []interface{}
+		switch {
+		case status != "" && clientID > 0:
+			q = `SELECT COUNT(*) FROM violations WHERE status=$1 AND client_id=$2`
+			args = []interface{}{status, clientID}
+		case status != "":
+			q = `SELECT COUNT(*) FROM violations WHERE status=$1`
+			args = []interface{}{status}
+		case clientID > 0:
+			q = `SELECT COUNT(*) FROM violations WHERE client_id=$1`
+			args = []interface{}{clientID}
+		default:
+			q = `SELECT COUNT(*) FROM violations`
+		}
+		_ = r.db.QueryRow(q, args...).Scan(&n)
+		return n
+	}
+	s.TotalViolations = countV("")
+	s.Pending = countV("pending")
+	s.Processing = countV("processing")
+	s.Sent = countV("sent")
+	s.Failed = countV("failed")
+	if clientID > 0 {
+		_ = r.db.QueryRow(`SELECT COUNT(*) FROM clients WHERE id=$1 AND is_active=true AND deleted_at IS NULL`, clientID).Scan(&s.TotalClients)
+		_ = r.db.QueryRow(`SELECT COUNT(*) FROM cameras WHERE status='active' AND deleted_at IS NULL AND client_id=$1`, clientID).Scan(&s.TotalCameras)
+	} else {
+		_ = r.db.QueryRow(`SELECT COUNT(*) FROM clients WHERE is_active=true AND deleted_at IS NULL`).Scan(&s.TotalClients)
+		_ = r.db.QueryRow(`SELECT COUNT(*) FROM cameras WHERE status='active' AND deleted_at IS NULL`).Scan(&s.TotalCameras)
+	}
 	_ = r.db.QueryRow(`SELECT COUNT(*) FROM master_violations`).Scan(&s.MasterCount)
 	return s, nil
 }

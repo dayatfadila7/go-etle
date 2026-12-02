@@ -102,6 +102,8 @@ type User struct {
 	PasswordHash string `json:"-"`
 	Name         string `json:"name"`
 	Role         string `json:"role"`
+	ClientID     int64  `json:"client_id"`
+	ClientName   string `json:"client_name,omitempty"`
 	IsActive     bool   `json:"is_active"`
 }
 

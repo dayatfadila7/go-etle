@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -9,6 +10,7 @@ import (
 const (
 	RoleAdmin    = "admin"
 	RoleOperator = "operator"
+	RoleClient   = "client"
 )
 
 // roleSystem = pemanggil internal/integrasi (tanpa header X-User-Role).
@@ -56,6 +58,16 @@ var rolePermissions = map[string][]string{
 		PermViewDashboard, PermViewClients, PermViewCameras, PermViewViolations,
 		PermViewMaster, PermViewSyncLogs, PermViewMonitoring,
 		PermManageClientState,
+		// Update kamera oleh operator dibatasi field-nya (nama perangkat,
+		// lokasi, alamat, status) di handleCameras — bukan update penuh.
+		PermUpdateCamera,
+	},
+	// Role client: hanya membaca data milik client-nya sendiri.
+	// Pembatasan per-baris (client_id) dilakukan lewat header X-Client-Id
+	// yang diset BFF — lihat clientScope/requireScope.
+	RoleClient: {
+		PermViewDashboard, PermViewClients, PermViewCameras,
+		PermViewViolations, PermViewSyncLogs,
 	},
 	roleSystem: {
 		PermViewDashboard, PermViewClients, PermViewCameras, PermViewViolations,
@@ -71,12 +83,42 @@ var rolePermissions = map[string][]string{
 // Akses langsung ke Go (tanpa header) dianggap pemanggil sistem/integrasi.
 const headerRole = "X-User-Role"
 
+// headerClientID di-set BFF untuk role client: client_id milik user tersebut
+// (dari kolom users.client_id). Dipakai untuk membatasi data per-baris.
+const headerClientID = "X-Client-Id"
+
 func roleOf(r *http.Request) string {
 	role := strings.ToLower(strings.TrimSpace(r.Header.Get(headerRole)))
 	if role == "" {
 		return roleSystem
 	}
 	return role
+}
+
+// clientScope mengembalikan pembatas client_id untuk request saat ini.
+// Role selain client -> scope=0 (tanpa batas, semua data).
+// Role client -> scope=client_id user; false bila user tidak terikat client
+// manapun (harus ditolak, jangan sampai scope=0 membuka semua data).
+func clientScope(r *http.Request) (int64, bool) {
+	if roleOf(r) != RoleClient {
+		return 0, true
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get(headerClientID)), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// requireScope seperti clientScope, tapi menulis 403 bila tidak valid.
+func (h *Handler) requireScope(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	scope, ok := clientScope(r)
+	if !ok {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "forbidden: akun client belum terikat ke client manapun",
+		})
+	}
+	return scope, ok
 }
 
 func (h *Handler) hasPermission(r *http.Request, perm string) bool {

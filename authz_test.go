@@ -27,6 +27,7 @@ func TestAssertRolePermissions(t *testing.T) {
 		{"admin manage users", "admin", PermManageUsers, true},
 		{"operator view clients", "operator", PermViewClients, true},
 		{"operator toggle client", "operator", PermManageClientState, true},
+		{"operator edit camera", "operator", PermUpdateCamera, true},
 		{"operator forbidden create client", "operator", PermCreateClient, false},
 		{"operator forbidden update client", "operator", PermUpdateClient, false},
 		{"operator forbidden manage users", "operator", PermManageUsers, false},
@@ -69,10 +70,15 @@ func TestRoleOfDefault(t *testing.T) {
 func TestOperatorCannotAccessAdminData(t *testing.T) {
 	h := &Handler{}
 	for _, perm := range []string{PermCreateClient, PermUpdateClient, PermDeleteClient,
-		PermCreateCamera, PermUpdateCamera, PermDeleteCamera, PermManageViolations,
+		PermCreateCamera, PermDeleteCamera, PermManageViolations,
 		PermSendViolations, PermSyncMaster, PermCleanup, PermManageUsers} {
 		if h.hasPermission(reqWithRole("operator"), perm) {
 			t.Errorf("operator tidak boleh punya permission %q", perm)
 		}
+	}
+	// Update camera BOLEH untuk operator, tapi field-nya dibatasi di handleCameras
+	// (hanya device_name, location_name, address, status).
+	if !h.hasPermission(reqWithRole("operator"), PermUpdateCamera) {
+		t.Error("operator harusnya boleh update camera (terbatas field)")
 	}
 }

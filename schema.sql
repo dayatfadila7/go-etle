@@ -135,15 +135,34 @@ INSERT INTO role_has_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r, permissions p WHERE r.name = 'admin'
 ON CONFLICT DO NOTHING;
 
--- operator: read-only + hanya bisa aktif/nonaktifkan client
+-- operator: read-only + bisa aktif/nonaktifkan client & edit data kamera
+-- (nama perangkat, lokasi, alamat, status — dibatasi di handleCameras)
 INSERT INTO role_has_permissions (role_id, permission_id)
 SELECT r.id, p.id
   FROM roles r
   JOIN permissions p ON p.name IN (
        'view dashboard', 'view clients', 'view cameras', 'view violations',
-       'view master', 'view sync logs', 'view monitoring', 'manage client status'
+       'view master', 'view sync logs', 'view monitoring', 'manage client status',
+       'update camera'
   )
  WHERE r.name = 'operator'
+ON CONFLICT DO NOTHING;
+
+-- role client: user yang terikat ke satu client (kolom users.client_id) dan
+-- HANYA boleh melihat data milik client tersebut (dibatasi via X-Client-Id).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS client_id INT REFERENCES clients(id) ON DELETE SET NULL;
+
+INSERT INTO roles(name, guard_name) VALUES ('client', 'web')
+ON CONFLICT (name) DO NOTHING;
+
+INSERT INTO role_has_permissions (role_id, permission_id)
+SELECT r.id, p.id
+  FROM roles r
+  JOIN permissions p ON p.name IN (
+       'view dashboard', 'view clients', 'view cameras',
+       'view violations', 'view sync logs'
+  )
+ WHERE r.name = 'client'
 ON CONFLICT DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS sync_logs (

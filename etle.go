@@ -24,7 +24,7 @@ func (e *ETLEClient) baseURL(c *Client) string {
 	if c.BaseURL != "" {
 		return strings.TrimRight(c.BaseURL, "/")
 	}
-	return "https://api-etle.polri.go.id"
+	return "http://api-etle.polri.go.id"
 }
 
 // Login ke /user/login, kembalikan access_token + refreshToken.
@@ -202,7 +202,7 @@ func toStr(v interface{}) string {
 
 // FetchPublicMaster ambil master pelanggaran dari /master/list (endpoint publik, tanpa auth).
 func (e *ETLEClient) FetchPublicMaster() ([]MasterViolation, error) {
-	req, _ := http.NewRequest("GET", "https://api-etle.polri.go.id/master/list", nil)
+	req, _ := http.NewRequest("GET", "http://api-etle.polri.go.id/master/list", nil)
 	req.Header.Set("Accept", "application/json")
 	resp, err := e.http.Do(req)
 	if err != nil {
